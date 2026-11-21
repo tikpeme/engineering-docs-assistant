@@ -11,11 +11,16 @@ does not change.
 """
 
 import json
+import time
 from dataclasses import asdict, dataclass
 
 import boto3
 
 EMBED_MODEL = "amazon.titan-embed-text-v2:0"
+
+
+class DatabaseWaking(Exception):
+    """Aurora is still resuming after the retries ran out; the caller should retry shortly."""
 
 
 @dataclass
@@ -80,6 +85,19 @@ class Retriever:
                             r[3]["stringValue"], page, r[5]["stringValue"], float(r[6]["doubleValue"])))
         return hits
 
+    def _begin_with_wake(self, attempts: int = 10, wait_seconds: float = 3.0) -> str:
+        """
+        Start a transaction, waiting if Aurora is waking from auto-pause (about 15 s).
+        Only the FIRST call after a pause needs this; later calls succeed at once.
+        """
+        for attempt in range(attempts):
+            try:
+                return self.rds.begin_transaction(**self.base)["transactionId"]
+            except self.rds.exceptions.DatabaseResumingException:
+                print(f"Aurora is resuming from auto-pause, retry {attempt + 1}/{attempts}", flush=True)
+                time.sleep(wait_seconds)
+        raise DatabaseWaking()
+
     # -- the search ----------------------------------------------------------
     def search(self, question_vector: list[float], groups: list[str], k: int = 8) -> list[Hit]:
         """
@@ -88,7 +106,7 @@ class Retriever:
         list, the Released one is pulled in too, so the answer can say which to follow.
         """
         q = "[" + ",".join(f"{v:.7f}" for v in question_vector) + "]"
-        tx = self.rds.begin_transaction(**self.base)["transactionId"]
+        tx = self._begin_with_wake()
         try:
             # Become the user. SET LOCAL and set_config(..., true) both end with the transaction.
             self._exec("SET LOCAL ROLE app_reader", {}, tx)

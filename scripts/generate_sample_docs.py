@@ -167,7 +167,17 @@ def main() -> None:
 
     misplaced = ROOT / "Shared/Misc/bracket_reference_copy.pdf"
     misplaced.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy(itar, misplaced)
+    shutil.copy(itar, misplaced)          # identical bytes: caught by dedupe
+
+    # A DIFFERENT file that leaks ITAR content: meeting notes saved in the open folder.
+    # Dedupe cannot catch this one; only the export-control scan can.
+    notes = Document()
+    notes.add_heading("DEF-21 bracket kickoff notes", level=1)
+    notes.add_paragraph("Attendees: design, manufacturing, quality.")
+    notes.add_paragraph("Pivot bore on KPC-77012 held to 9.525 mm +0.010/-0.000 per KPS-7700. "
+                        "Reminder: this program is ITAR controlled, so keep drawings in the Defense folder.")
+    notes.add_paragraph("Action: quality to add true-position check to the inspection plan.")
+    notes.save(ROOT / "Shared/Misc/DEF-21_kickoff_notes.docx")
 
     # --- Supplier datasheet: Procurement only ---
     pdf(ROOT / "Procurement/Suppliers/SUP-0031_Apex_Bar_Stock_Datasheet.pdf",

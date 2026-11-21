@@ -4,7 +4,6 @@ app_reader role inside a transaction, pretend to be users with different groups,
 and show exactly which documents and chunks each one can see.
 
 One-time prerequisite (Query Editor, as dbadmin):
-    GRANT app_reader TO dbadmin;      -- lets dbadmin "become" app_reader for testing
 
 Usage (from the repo root, with DB_CLUSTER_ARN and DB_SECRET_ARN exported):
     python scripts/test_rls.py

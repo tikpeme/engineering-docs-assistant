@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from answer import Answerer
-from retrieval import Retriever
+from retrieval import DatabaseWaking, Retriever
 
 REGION = os.environ.get("AWS_REGION", "us-east-2")
 AUTH_MODE = os.environ.get("AUTH_MODE", "dev")
@@ -67,7 +67,13 @@ def health():
 def ask(req: AskRequest, groups: list[str] = Depends(current_groups)):
     retriever, answerer = services()
     vector = retriever.embed(req.question)
-    hits = retriever.search(vector, groups)
+    try:
+        hits = retriever.search(vector, groups)
+    except DatabaseWaking:
+        # 503 + Retry-After tells the client "temporary, try again soon",
+        # instead of a 500 that looks like a bug.
+        raise HTTPException(503, "The database is waking up; retry in a few seconds",
+                            headers={"Retry-After": "10"})
     text, truncated = answerer.answer(req.question, hits)
     return {
         "answer": text,
