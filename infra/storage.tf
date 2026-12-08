@@ -2,7 +2,7 @@ data "aws_caller_identity" "current" {}
 
 resource "aws_s3_bucket" "docs" {
   bucket        = "${local.name}-raw-docs-${data.aws_caller_identity.current.account_id}"
-  force_destroy = true   # dev only: lets terraform destroy delete a non-empty bucket
+  force_destroy = true # dev only: lets terraform destroy delete a non-empty bucket
 }
 
 resource "aws_s3_bucket_public_access_block" "docs" {
