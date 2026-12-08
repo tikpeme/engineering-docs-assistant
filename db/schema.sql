@@ -8,13 +8,26 @@ CREATE EXTENSION IF NOT EXISTS vector;
 -- ---------------------------------------------------------------------
 -- 1. Roles: one per service, least privilege
 -- ---------------------------------------------------------------------
--- app_reader : used by FastAPI. Read-only. Always filtered by RLS.
--- app_ingest : used by the ingest worker. Reads and writes everything.
--- Neither role owns the tables, so RLS applies to both of them.
-CREATE ROLE app_reader LOGIN;
-CREATE ROLE app_ingest LOGIN;
-GRANT rds_iam TO app_reader;   -- these roles log in with IAM tokens, not passwords
-GRANT rds_iam TO app_ingest;
+-- Two kinds of roles:
+--   Group roles (NOLOGIN) hold the permissions and RLS policies.
+--     app_reader : read-only, always filtered by RLS
+--     app_ingest : reads and writes everything (the ingest worker)
+--   Login roles join a group and define HOW a service connects (IAM tokens).
+--     api_svc -> app_reader,  ingest_svc -> app_ingest
+-- None of these roles own the tables, so RLS applies to all of them.
+CREATE ROLE app_reader NOLOGIN;
+CREATE ROLE app_ingest NOLOGIN;
+
+-- Login roles: how the services connect in ECS (IAM tokens, no passwords).
+CREATE ROLE api_svc    LOGIN IN ROLE app_reader;
+CREATE ROLE ingest_svc LOGIN IN ROLE app_ingest;
+GRANT rds_iam TO api_svc;
+GRANT rds_iam TO ingest_svc;
+
+-- Lets dbadmin act as the group roles through the Data API (local dev and RLS tests).
+-- Safe now: the group roles do not carry rds_iam, so dbadmin keeps password login.
+GRANT app_reader TO dbadmin;
+GRANT app_ingest TO dbadmin;
 
 -- ---------------------------------------------------------------------
 -- 2. documents: one row per unique document revision

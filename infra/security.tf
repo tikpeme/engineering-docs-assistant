@@ -24,7 +24,7 @@ resource "aws_vpc_security_group_ingress_rule" "alb_https" {
 resource "aws_vpc_security_group_egress_rule" "alb_out" {
   security_group_id = aws_security_group.alb.id
   cidr_ipv4         = "0.0.0.0/0"
-  ip_protocol       = "-1"   # all protocols
+  ip_protocol       = "-1" # all protocols
 }
 
 # ---------- API: reachable only from the ALB ----------
@@ -36,7 +36,7 @@ resource "aws_security_group" "api" {
 
 resource "aws_vpc_security_group_ingress_rule" "api_from_alb" {
   security_group_id            = aws_security_group.api.id
-  referenced_security_group_id = aws_security_group.alb.id   # <-- SG reference, not an IP
+  referenced_security_group_id = aws_security_group.alb.id # <-- SG reference, not an IP
   from_port                    = 8000
   to_port                      = 8000
   ip_protocol                  = "tcp"
