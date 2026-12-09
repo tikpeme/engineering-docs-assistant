@@ -234,6 +234,7 @@ def main():
     for m in report["itar_overrides"]:
         print(f"  - {m}")
     print(f"Failed:     {len(report['failed'])} {report['failed']}")
+    sys.exit(1 if report["failed"] else 0)   # non-zero tells ECS (and later CI) the run had failures
 
 
 if __name__ == "__main__":
