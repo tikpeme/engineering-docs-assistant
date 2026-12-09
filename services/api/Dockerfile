@@ -14,6 +14,9 @@ WORKDIR /app
 # Apply Debian security fixes newer than the base image (reduces ECR scan findings)
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 
+# CA bundle so the IAM-auth database connection can verify Aurora's TLS certificate
+ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/rds-ca.pem
+
 # Dependencies first, code second. Docker caches each step: when only your .py files
 # change, the slow pip install step is reused and a rebuild takes seconds.
 COPY requirements.txt .

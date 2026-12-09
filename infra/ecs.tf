@@ -34,10 +34,11 @@ resource "aws_ecs_task_definition" "api" {
     portMappings = [{ containerPort = local.api_port, protocol = "tcp" }]
     environment = [
       { name = "AWS_REGION", value = var.region },
-      { name = "DB_CLUSTER_ARN", value = aws_rds_cluster.main.arn },
-      { name = "DB_SECRET_ARN", value = aws_rds_cluster.main.master_user_secret[0].secret_arn },
+      { name = "DB_MODE", value = "iam" },
+      { name = "DB_HOST", value = aws_rds_cluster.main.endpoint },
+      { name = "DB_USER", value = "api_svc" },
       { name = "BEDROCK_MODEL_ID", value = var.bedrock_chat_model },
-      { name = "AUTH_MODE", value = "dev" }, # header-based groups: ALB locked to your IP
+      { name = "AUTH_MODE", value = "dev" },
     ]
     logConfiguration = {
       logDriver = "awslogs"
@@ -99,9 +100,10 @@ resource "aws_ecs_task_definition" "ingest" {
     essential = true
     environment = [
       { name = "AWS_REGION", value = var.region },
+      { name = "DB_MODE", value = "iam" },
+      { name = "DB_HOST", value = aws_rds_cluster.main.endpoint },
+      { name = "DB_USER", value = "ingest_svc" },
       { name = "DOCS_BUCKET", value = aws_s3_bucket.docs.bucket },
-      { name = "DB_CLUSTER_ARN", value = aws_rds_cluster.main.arn },
-      { name = "DB_SECRET_ARN", value = aws_rds_cluster.main.master_user_secret[0].secret_arn },
     ]
     logConfiguration = {
       logDriver = "awslogs"

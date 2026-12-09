@@ -20,7 +20,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from answer import Answerer
-from retrieval import DatabaseWaking, Retriever
+from db import DatabaseWaking, db_from_env
+from retrieval import Retriever
 
 REGION = os.environ.get("AWS_REGION", "us-east-2")
 AUTH_MODE = os.environ.get("AUTH_MODE", "dev")
@@ -36,8 +37,7 @@ def services():
     global _retriever, _answerer
     if _retriever is None:
         try:
-            _retriever = Retriever(os.environ["DB_CLUSTER_ARN"], os.environ["DB_SECRET_ARN"],
-                                   os.environ.get("DB_NAME", "docs"), REGION)
+            _retriever = Retriever(db_from_env(), REGION)
         except KeyError as missing:
             raise HTTPException(500, f"Server is missing setting {missing}")
         _answerer = Answerer(MODEL_ID, REGION)
@@ -60,7 +60,8 @@ class AskRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "auth_mode": AUTH_MODE, "model": MODEL_ID}
+    return {"status": "ok", "auth_mode": AUTH_MODE, "model": MODEL_ID,
+            "db_mode": os.environ.get("DB_MODE", "dataapi")}
 
 
 @app.post("/ask")

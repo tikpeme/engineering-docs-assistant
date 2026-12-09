@@ -12,6 +12,7 @@ For each file under the S3 prefix:
 
 Run locally (reads the real S3 bucket, writes through the RDS Data API):
     python services/ingest/worker.py
+In ECS it runs with DB_MODE=iam and connects as ingest_svc (see db.py).
 
 Dry run (reads ./sample-s-drive, calls no AWS service, prints what it would do):
     python services/ingest/worker.py --dry-run
@@ -131,10 +132,12 @@ def process_file(rel, last_modified, source, manifest, store, ocr, embed, dry_ru
 
     # 2. dedupe
     if store:
-        existing = store.find_by_hash(content_hash)
+        with store.db.transaction() as tx:
+            existing = store.find_by_hash(tx, content_hash)
+            if existing:
+                doc_id, doc, rev = existing
+                store.add_path(tx, doc_id, rel)
         if existing:
-            doc_id, doc, rev = existing
-            store.add_path(doc_id, rel)
             print(f"  DUPLICATE of {doc} Rev {rev}: recorded path only, nothing re-embedded")
             report["duplicates"].append(rel)
             return
@@ -173,14 +176,13 @@ def process_file(rel, last_modified, source, manifest, store, ocr, embed, dry_ru
         report["documents"] += 1
         return
 
-    # 7. write, all or nothing
-    tx = store.begin()
-    try:
+    # 7. write, all or nothing (the transaction rolls back if anything fails)
+    with store.db.transaction() as tx:
         doc_id = store.upsert_document(
             tx, meta=meta, source_system="S-Drive", s3_key=PREFIX + rel, content_hash=content_hash,
             groups=groups, is_itar=is_itar,
             embedding_model=EMBED_MODEL if chunks else "none", last_modified=last_modified)
-        store.add_path(doc_id, rel, tx)
+        store.add_path(tx, doc_id, rel)
         if pages is None:
             store.replace_material_rows(tx, doc_id, rows)
         else:
@@ -189,10 +191,6 @@ def process_file(rel, last_modified, source, manifest, store, ocr, embed, dry_ru
             n = store.supersede_older(tx, meta.doc_number, meta.revision)
             if n:
                 print(f"  marked {n} older revision(s) of {meta.doc_number} as Superseded")
-        store.commit(tx)
-    except Exception:
-        store.rollback(tx)
-        raise
     report["documents"] += 1
 
 
@@ -205,14 +203,15 @@ def main():
         source, store, ocr, embed = LocalSource(), None, dry_run_ocr, None
         manifest_list = json.loads((Path("sample-s-drive") / MANIFEST_NAME).read_text())
     else:
+        from db import db_from_env
+        from store import Store
         try:
             bucket = os.environ["DOCS_BUCKET"]
-            cluster_arn, secret_arn = os.environ["DB_CLUSTER_ARN"], os.environ["DB_SECRET_ARN"]
+            store = Store(db_from_env())             # DB_MODE picks Data API or IAM auth
         except KeyError as missing:
             sys.exit(f"Missing environment variable {missing}. See the README for setup.")
-        from store import Store
+        print(f"Database mode: {store.db.mode}")
         source = S3Source(bucket)
-        store = Store(cluster_arn, secret_arn, os.environ.get("DB_NAME", "docs"), REGION)
         ocr, embed = make_textract_ocr(bucket), make_embedder()
         manifest_list = json.loads(source.read(MANIFEST_NAME))
 
