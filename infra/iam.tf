@@ -53,18 +53,6 @@ data "aws_iam_policy_document" "api" {
     actions   = ["rds-db:connect"]
     resources = ["${local.db_user_arn}/api_svc"]
   }
-  # TEMPORARY until the switch to direct IAM-auth connections: the Data API path
-  statement {
-    sid = "DataApiTemporary"
-    actions = ["rds-data:BeginTransaction", "rds-data:ExecuteStatement",
-    "rds-data:CommitTransaction", "rds-data:RollbackTransaction"]
-    resources = [aws_rds_cluster.main.arn]
-  }
-  statement {
-    sid       = "DataApiSecretTemporary"
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [aws_rds_cluster.main.master_user_secret[0].secret_arn]
-  }
 }
 
 resource "aws_iam_role_policy" "api" {
@@ -109,17 +97,6 @@ data "aws_iam_policy_document" "ingest" {
     sid       = "ConnectAsIngestSvc"
     actions   = ["rds-db:connect"]
     resources = ["${local.db_user_arn}/ingest_svc"]
-  }
-  statement {
-    sid = "DataApiTemporary"
-    actions = ["rds-data:BeginTransaction", "rds-data:ExecuteStatement",
-    "rds-data:CommitTransaction", "rds-data:RollbackTransaction"]
-    resources = [aws_rds_cluster.main.arn]
-  }
-  statement {
-    sid       = "DataApiSecretTemporary"
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [aws_rds_cluster.main.master_user_secret[0].secret_arn]
   }
 }
 
