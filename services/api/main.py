@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from answer import Answerer
 from db import DatabaseWaking, db_from_env
+from materials import MaterialLookup
 from retrieval import Retriever
 
 REGION = os.environ.get("AWS_REGION", "us-east-2")
@@ -30,18 +31,21 @@ MODEL_ID = os.environ.get("BEDROCK_MODEL_ID", "us.anthropic.claude-haiku-4-5-202
 app = FastAPI(title="Kestrel Engineering Docs Assistant")
 _retriever: Retriever | None = None
 _answerer: Answerer | None = None
+_materials: MaterialLookup | None = None
 
 
 def services():
     """Create AWS clients on first use, so /health works even without AWS settings."""
-    global _retriever, _answerer
+    global _retriever, _answerer, _materials
     if _retriever is None:
         try:
-            _retriever = Retriever(db_from_env(), REGION)
+            db = db_from_env()
         except KeyError as missing:
             raise HTTPException(500, f"Server is missing setting {missing}")
+        _retriever = Retriever(db, REGION)
+        _materials = MaterialLookup(db)
         _answerer = Answerer(MODEL_ID, REGION)
-    return _retriever, _answerer
+    return _retriever, _answerer, _materials
 
 
 def current_groups(x_test_groups: str | None = Header(default=None)) -> list[str]:
@@ -66,19 +70,25 @@ def health():
 
 @app.post("/ask")
 def ask(req: AskRequest, groups: list[str] = Depends(current_groups)):
-    retriever, answerer = services()
+    retriever, answerer, materials = services()
     vector = retriever.embed(req.question)
     try:
         hits = retriever.search(vector, groups)
+        # The tool closes over THIS request's groups: the model chooses what to look
+        # up, never whose permissions the lookup runs with.
+        text, truncated, rows = answerer.answer(
+            req.question, hits, lookup=lambda tool_input: materials.run(tool_input, groups))
     except DatabaseWaking:
         # 503 + Retry-After tells the client "temporary, try again soon",
         # instead of a 500 that looks like a bug.
         raise HTTPException(503, "The database is waking up; retry in a few seconds",
                             headers={"Retry-After": "10"})
-    text, truncated = answerer.answer(req.question, hits)
+    table_sources = {(r["doc_number"], r["revision"]) for r in rows}
     return {
         "answer": text,
-        "sources": [h.as_dict() for h in hits],
+        "sources": [h.as_dict() for h in hits]
+                   + [{"doc_number": d, "revision": r, "kind": "table"} for d, r in sorted(table_sources)],
+        "table_rows": rows,
         "groups_used": groups,
         "model": MODEL_ID,
         "truncated": truncated,

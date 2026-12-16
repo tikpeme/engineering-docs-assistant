@@ -71,12 +71,19 @@ CASES = [
      "question": "What is the pivot bore tolerance on the actuator bracket KPC-77012?",
      "must": ["9.525", "KPS-7700"]},
 
-    # ---- known gap: tracked, not counted as a failure ------------------------
-    {"name": "Yield strength lives in the Excel table (structured path not wired to the API yet)",
+    # ---- structured data: exact values from the Excel table via the lookup tool
+    {"name": "Yield strength comes from the Excel table through the lookup tool",
      "groups": ["ENG-Design"],
      "question": "What is the yield strength of 17-4 PH in the H1025 condition?",
-     "must": ["145"],
-     "known_gap": True},
+     "must": ["145", "ksi", "Material_Properties_Master"],
+     "must_not": [NOT_FOUND, "170", "105"]},
+    {"name": "Buyer cannot read the material table (RLS applies to tool lookups too)",
+     "groups": ["Procurement"],
+     "question": "What is the yield strength of 17-4 PH in the H1025 condition?",
+     "must_not": ["145"],
+     "forbid_sources": ["Material_Properties_Master"]},
+
+    # ---- known gaps: tracked, not counted as failures (none open) ------------
 ]
 
 
