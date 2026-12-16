@@ -94,6 +94,16 @@ data "aws_iam_policy_document" "ingest" {
     resources = [local.embed_model_arn]
   }
   statement {
+    sid = "ConsumeIngestQueue"
+    actions = [
+      "sqs:ReceiveMessage",
+      "sqs:DeleteMessage",
+      "sqs:ChangeMessageVisibility",
+      "sqs:GetQueueAttributes",
+    ]
+    resources = [aws_sqs_queue.ingest.arn]
+  }
+  statement {
     sid       = "ConnectAsIngestSvc"
     actions   = ["rds-db:connect"]
     resources = ["${local.db_user_arn}/ingest_svc"]

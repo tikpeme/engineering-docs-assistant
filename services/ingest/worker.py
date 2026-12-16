@@ -10,8 +10,17 @@ For each file under the S3 prefix:
   6. chunk and embed with Bedrock Titan
   7. write everything to Aurora in one transaction
 
+Two ways to run it:
+  Queue mode (QUEUE_URL set; how it runs in ECS): long-poll SQS for "Object
+  Created" events and process one file per message. The message is deleted only
+  after the file is written, so a crash or error means SQS delivers it again;
+  after 3 failed attempts it moves to the dead-letter queue.
+  Full scan (no QUEUE_URL, or --full-scan): walk every file under s-drive/ once.
+  Used for the first load and as a backfill; duplicates cost nothing.
+
 Run locally (reads the real S3 bucket, writes through the RDS Data API):
-    python services/ingest/worker.py
+    python services/ingest/worker.py                       # full scan
+    QUEUE_URL=<url> python services/ingest/worker.py       # queue mode, Ctrl+C to stop
 In ECS it runs with DB_MODE=iam and connects as ingest_svc (see db.py).
 
 Dry run (reads ./sample-s-drive, calls no AWS service, prints what it would do):
@@ -23,7 +32,10 @@ import hashlib
 import io
 import json
 import os
+import signal
 import sys
+import time
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 import boto3
@@ -37,6 +49,8 @@ REGION = os.environ.get("AWS_REGION", "us-east-2")
 PREFIX = "s-drive/"
 MANIFEST_NAME = "acl_manifest.json"
 EMBED_MODEL = "amazon.titan-embed-text-v2:0"
+WAKE_ROUNDS = 6            # queue mode: rounds of waiting for a paused Aurora before giving up
+WAKE_ROUND_SECONDS = 15
 
 
 # ---------------------------------------------------------------------------
@@ -194,9 +208,102 @@ def process_file(rel, last_modified, source, manifest, store, ocr, embed, dry_ru
     report["documents"] += 1
 
 
+# ---------------------------------------------------------------------------
+# Queue mode: one S3 event per message
+# ---------------------------------------------------------------------------
+def load_manifest(source) -> dict:
+    return {e["path"]: e["groups"] for e in json.loads(source.read(MANIFEST_NAME))}
+
+
+def new_report():
+    return {"documents": 0, "duplicates": [], "itar_overrides": [], "failed": [], "seen_hashes": {}}
+
+
+def parse_event(body: str, bucket: str):
+    """
+    Returns (rel, last_modified) for a document we should process, or None for
+    an event we should drop (another bucket, outside s-drive/, the manifest, a folder).
+    EventBridge S3 events carry the key as uploaded (no URL encoding to undo).
+    """
+    event = json.loads(body)
+    detail = event["detail"]
+    key = detail["object"]["key"]
+    if detail["bucket"]["name"] != bucket or not key.startswith(PREFIX):
+        return None
+    rel = key[len(PREFIX):]
+    if not rel or rel.endswith("/") or rel == MANIFEST_NAME:
+        return None
+    when = datetime.strptime(event["time"], "%Y-%m-%dT%H:%M:%SZ")
+    return rel, when.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def process_with_wake_wait(rel, last_modified, source, store, ocr, embed):
+    """
+    A paused Aurora is not the file's fault, so it must not use up one of the
+    message's 3 attempts. db.py gives up after ~30 s (sized for the API, where a
+    user is waiting); the worker has no one waiting, so it keeps trying for a few
+    minutes, well inside the 15-minute visibility timeout.
+    """
+    from db import DatabaseWaking
+    for round_ in range(1, WAKE_ROUNDS + 1):
+        try:
+            process_file(rel, last_modified, source, load_manifest(source), store,
+                         ocr, embed, False, new_report())
+            return
+        except DatabaseWaking:
+            if round_ == WAKE_ROUNDS:
+                raise
+            print(f"  Aurora still waking; waiting {WAKE_ROUND_SECONDS:.0f} s (round {round_}/{WAKE_ROUNDS})")
+            time.sleep(WAKE_ROUND_SECONDS)
+
+
+def consume(queue_url, bucket, source, store, ocr, embed):
+    sqs = boto3.client("sqs", region_name=REGION)
+
+    # ECS sends SIGTERM when it scales the service in or deploys a new version.
+    # Finish the current file, then stop asking for more. If ECS kills us before
+    # we finish (stopTimeout), the undeleted message is simply delivered again.
+    stopping = {"now": False}
+
+    def stop(signum, _frame):
+        print(f"Signal {signum}: finishing the current file, then exiting")
+        stopping["now"] = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+    print(f"Polling {queue_url}")
+    while not stopping["now"]:
+        resp = sqs.receive_message(
+            QueueUrl=queue_url,
+            MaxNumberOfMessages=1,               # one file at a time: Textract + Titan are the slow part
+            WaitTimeSeconds=20,                  # long polling: wait up to 20 s instead of returning empty
+            MessageSystemAttributeNames=["ApproximateReceiveCount"],
+        )
+        for msg in resp.get("Messages", []):
+            attempt = msg.get("Attributes", {}).get("ApproximateReceiveCount", "?")
+            try:
+                parsed = parse_event(msg["Body"], bucket)
+                if parsed is None:
+                    print("Skipped an event that is not a document under s-drive/")
+                else:
+                    rel, last_modified = parsed
+                    print(f"\n{rel} (attempt {attempt})")
+                    process_with_wake_wait(rel, last_modified, source, store, ocr, embed)
+            except Exception as e:
+                # Do NOT delete: the message reappears after the visibility timeout,
+                # and after 3 receives SQS moves it to the dead-letter queue.
+                print(f"  FAILED (attempt {attempt}): {e!r}; left in the queue for retry")
+                continue
+            sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=msg["ReceiptHandle"])
+            print("  done; message deleted")
+    print("Stopped polling")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true", help="local files only, no AWS calls")
+    parser.add_argument("--full-scan", action="store_true", help="scan every file even if QUEUE_URL is set")
     args = parser.parse_args()
 
     if args.dry_run:
@@ -213,10 +320,15 @@ def main():
         print(f"Database mode: {store.db.mode}")
         source = S3Source(bucket)
         ocr, embed = make_textract_ocr(bucket), make_embedder()
+
+        queue_url = os.environ.get("QUEUE_URL")
+        if queue_url and not args.full_scan:
+            consume(queue_url, bucket, source, store, ocr, embed)
+            return
         manifest_list = json.loads(source.read(MANIFEST_NAME))
 
     manifest = {e["path"]: e["groups"] for e in manifest_list}
-    report = {"documents": 0, "duplicates": [], "itar_overrides": [], "failed": [], "seen_hashes": {}}
+    report = new_report()
 
     for rel, last_modified in source.list():
         print(f"\n{rel}")

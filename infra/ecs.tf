@@ -75,11 +75,14 @@ resource "aws_ecs_service" "api" {
     enable   = true
     rollback = true # a new version that never turns healthy is rolled back automatically
   }
+  lifecycle {
+    ignore_changes = [desired_count]
+  }
 
   depends_on = [aws_lb_listener.http]
 }
 
-# ---------- Ingest worker: a one-off task, run on demand ----------
+# ---------- Ingest worker: polls SQS as a service (ingest_service.tf); also runnable as a one-off full scan ----------
 resource "aws_ecs_task_definition" "ingest" {
   family                   = "${local.name}-ingest"
   requires_compatibilities = ["FARGATE"]
@@ -95,15 +98,17 @@ resource "aws_ecs_task_definition" "ingest" {
   }
 
   container_definitions = jsonencode([{
-    name      = "ingest"
-    image     = "${aws_ecr_repository.svc["ingest"].repository_url}:${var.image_tag}"
-    essential = true
+    name        = "ingest"
+    image       = "${aws_ecr_repository.svc["ingest"].repository_url}:${var.image_tag}"
+    essential   = true
+    stopTimeout = 120 # seconds between SIGTERM and SIGKILL: time to finish the current file
     environment = [
       { name = "AWS_REGION", value = var.region },
       { name = "DB_MODE", value = "iam" },
       { name = "DB_HOST", value = aws_rds_cluster.main.endpoint },
       { name = "DB_USER", value = "ingest_svc" },
       { name = "DOCS_BUCKET", value = aws_s3_bucket.docs.bucket },
+      { name = "QUEUE_URL", value = aws_sqs_queue.ingest.id },
     ]
     logConfiguration = {
       logDriver = "awslogs"
