@@ -5,6 +5,13 @@ locals {
   prefix       = "docs-assistant" # every app resource name starts with this
   state_bucket = "kestrel-rag-tfstate-${local.account_id}"
   oidc_host    = "token.actions.githubusercontent.com"
+  # GitHub's sub claim now carries immutable IDs (owner@id/repo@id), so a deleted
+  # and re-created repo with the same name can never match. The plain-name form
+  # stays as a fallback in case a token uses it.
+  sub_prefixes = [
+    "repo:${var.github_repo_ids}",
+    "repo:${var.github_repo}",
+  ]
   oidc_arn = (var.create_github_oidc_provider
     ? aws_iam_openid_connect_provider.github[0].arn
   : data.aws_iam_openid_connect_provider.github[0].arn)
@@ -38,7 +45,7 @@ data "aws_iam_policy_document" "trust_pull_requests" {
     condition {
       test     = "StringEquals"
       variable = "${local.oidc_host}:sub"
-      values   = ["repo:${var.github_repo}:pull_request"]
+      values   = [for p in local.sub_prefixes : "${p}:pull_request"]
     }
   }
 }
@@ -60,7 +67,7 @@ data "aws_iam_policy_document" "trust_production" {
     condition {
       test     = "StringEquals"
       variable = "${local.oidc_host}:sub"
-      values   = ["repo:${var.github_repo}:environment:production"]
+      values   = [for p in local.sub_prefixes : "${p}:environment:production"]
     }
   }
 }

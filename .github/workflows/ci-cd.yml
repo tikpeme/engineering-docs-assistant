@@ -1,105 +1,171 @@
+# =============================================================================
 # CI/CD for the Engineering Docs Assistant
+# =============================================================================
 #
-# Pull request -> checks + terraform plan (read-only role, cannot change AWS)
-# Push to main -> checks, then WAIT for approval (environment "production"), then:
-#                 build + push images tagged with the commit, terraform apply,
-#                 eval against the deployed API, roll back if the eval fails.
+# WHAT HAPPENS, AND WHEN
+#   Pull request into main  ->  checks, then plan
+#       checks: is the code well-formed? (formatting, Terraform validate, Python compiles)
+#       plan:   what WOULD change in AWS? Uses a read-only role; it cannot change anything.
 #
-# AWS access is OIDC: GitHub's short-lived token is exchanged for temporary
-# credentials. No AWS keys are stored in this repository or its secrets.
+#   Push to main (merging a PR) ->  checks, then deploy
+#       deploy: PAUSES until you approve it (the "production" environment), then
+#               builds the images, applies Terraform, tests the live API with the
+#               eval, and rolls back automatically if the eval fails.
 #
-# Repository settings this workflow expects (Settings > Secrets and variables > Actions > Variables):
-#   PLAN_ROLE_ARN    terraform -chdir=infra/ci output -raw plan_role_arn
-#   DEPLOY_ROLE_ARN  terraform -chdir=infra/ci output -raw deploy_role_arn
-#   ALLOWED_CIDR     your IP as x.x.x.x/32 (who may reach the ALB)
-# and an environment named "production" with you as a required reviewer.
+# HOW IT GETS INTO AWS WITHOUT STORED KEYS (OIDC)
+#   1. The job asks GitHub for a short-lived signed token (a JWT) describing itself:
+#      which repo, and in what context (a pull request, or the production environment).
+#   2. aws-actions/configure-aws-credentials sends that token to AWS STS and names
+#      the role it wants.
+#   3. STS checks the signature (via the IAM OIDC provider) and the role's trust
+#      policy (infra/ci/main.tf). If the token's claims match, it returns
+#      temporary credentials that last about an hour.
+#   No AWS access keys exist anywhere in GitHub, so there is nothing to leak or rotate.
+#
+# REPOSITORY SETTINGS THIS FILE DEPENDS ON
+#   Settings > Secrets and variables > Actions > Variables (repository level):
+#     PLAN_ROLE_ARN    terraform -chdir=infra/ci output -raw plan_role_arn
+#     DEPLOY_ROLE_ARN  terraform -chdir=infra/ci output -raw deploy_role_arn
+#     ALLOWED_CIDR     your public IP as x.x.x.x/32 (who may reach the ALB)
+#   Settings > Environments > "production" with you as a required reviewer.
+#   Settings > Branches > main requires a pull request.
+# =============================================================================
 
+# The name shown in the Actions tab.
 name: ci-cd
 
+# Which events start this workflow.
 on:
-  pull_request:
-    branches: [main]
+  pull_request: # a PR is opened, or new commits are pushed to its branch
+    branches: [main] # ...but only PRs that target main
   push:
-    branches: [main]
+    branches: [main] # a commit lands on main (in practice: a merged PR)
 
+# Permissions of the GITHUB_TOKEN that every job gets. Least privilege here too.
 permissions:
-  contents: read
-  id-token: write # lets the job request the OIDC token
+  contents: read # enough to check out the code, nothing more
+  id-token: write # allows a job to request the OIDC token; without it, no AWS access at all
 
+# Never run two of these at once. If a second run starts while one is deploying,
+# it waits instead of racing it (two applies at once would fight over the state).
 concurrency:
-  group: deploy-main # never two deploys at once; queued runs wait their turn
-  cancel-in-progress: false
+  group: deploy-main
+  cancel-in-progress: false # queue, don't cancel: a half-finished deploy is worse than a slow one
 
+# Values every job and step can read as environment variables.
 env:
   AWS_REGION: us-east-2
-  TF_VERSION: "1.17.3" # set to the version `terraform version` shows on your machine
-  CLUSTER: docs-assistant-dev
+  TF_VERSION: "1.17.3" # must match `terraform version` on your Mac: older Terraform may misread newer state
+  CLUSTER: docs-assistant-dev # the ECS cluster name, used by the aws ecs commands below
+  # Terraform turns any TF_VAR_<name> environment variable into input variable <name>.
+  # This fills var.allowed_cidr (the ALB's inbound rule) from the repository variable.
   TF_VAR_allowed_cidr: ${{ vars.ALLOWED_CIDR }}
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # checks: runs on every PR and every push. Needs no AWS access at all.
+  # If anything here fails, nothing after it runs.
+  # ---------------------------------------------------------------------------
   checks:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest # a fresh GitHub-hosted Linux VM, thrown away after the job
     steps:
+      # Download this commit's code into the VM.
       - uses: actions/checkout@v4
+
+      # Install the exact Terraform version from env.TF_VERSION.
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TF_VERSION }}
+          # The wrapper adds extra output lines around every terraform command, which
+          # would corrupt values captured with $(terraform output -raw ...). Turn it off.
           terraform_wrapper: false
+
+      # Fails if any .tf file isn't formatted the way `terraform fmt` would write it.
+      # Keeps diffs clean: style changes never mix with real changes.
       - name: Terraform formatting
         run: terraform fmt -check -recursive infra
+
+      # Checks both stacks for syntax errors, wrong references and type mistakes.
+      # -backend=false: download the providers only; no AWS access is needed to validate.
       - name: Terraform validate (app stack and CI stack)
         run: |
           terraform -chdir=infra init -backend=false -input=false
           terraform -chdir=infra validate
           terraform -chdir=infra/ci init -backend=false -input=false
           terraform -chdir=infra/ci validate
+
+      # Compiles every Python file: catches syntax errors before an image is built.
+      # -q prints only errors.
       - name: Python compiles
         run: python3 -m compileall -q services scripts
 
+  # ---------------------------------------------------------------------------
+  # plan: pull requests only. Shows what this PR WOULD change in AWS.
+  # Uses the read-only plan role, so a PR can look but never touch.
+  # ---------------------------------------------------------------------------
   plan:
     if: github.event_name == 'pull_request'
-    needs: checks
+    needs: checks # waits for checks to pass first
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TF_VERSION }}
           terraform_wrapper: false
-      - name: Show OIDC claims (temporary debug)
-        run: |
-          TOKEN=$(curl -s -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
-          echo "$TOKEN" | python3 -c 'import sys,json,base64;p=sys.stdin.read().split(".")[1];p+="="*(-len(p)%4);c=json.loads(base64.urlsafe_b64decode(p));print(json.dumps({k:c.get(k) for k in ("sub","aud","repository","event_name")},indent=2))'
+
+      # OIDC: trade GitHub's token for temporary credentials for the PLAN role.
+      # The role's trust policy only accepts tokens whose sub claim ends in ":pull_request".
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.PLAN_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
+
+      # Terraform needs var.image_tag. For a plan we want to compare against what is
+      # deployed right now, so read the image tag from the running ECS service:
+      #   service -> its task definition -> the container's image URI -> the tag after ":"
       - name: Plan against the image running now
         run: |
           TD=$(aws ecs describe-services --cluster $CLUSTER --services api --query 'services[0].taskDefinition' --output text)
           IMAGE=$(aws ecs describe-task-definition --task-definition "$TD" --query 'taskDefinition.containerDefinitions[0].image' --output text)
           terraform -chdir=infra init -input=false
-          # -lock=false: a plan only reads, and the plan role may not write the lock file
+          # ${IMAGE##*:} keeps only the part after the last ":" (the tag).
+          # -lock=false: a plan only reads, and the read-only role may not write the lock file.
+          # tee: show the plan in the log AND save it to plan.txt.
           terraform -chdir=infra plan -input=false -lock=false -no-color -var "image_tag=${IMAGE##*:}" | tee plan.txt
+          # Put the end of the plan on the run's Summary page, so the PR reviewer sees it.
           { echo '### Terraform plan'; echo '```'; tail -n 60 plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+  # ---------------------------------------------------------------------------
+  # deploy: pushes to main only. Build, apply, test the live system, roll back on failure.
+  # ---------------------------------------------------------------------------
   deploy:
     if: github.event_name == 'push'
     needs: checks
     runs-on: ubuntu-latest
-    environment: production # pauses here until you approve
+    # Two effects:
+    #  1. GitHub pauses the job here until a required reviewer (you) approves it.
+    #  2. The OIDC token's sub claim becomes "...:environment:production", the only
+    #     value the deploy role's trust policy accepts. So without approval, no credentials.
+    environment: production
     steps:
       - uses: actions/checkout@v4
+
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TF_VERSION }}
           terraform_wrapper: false
+
+      # OIDC again, this time for the DEPLOY role (scoped permissions + boundary on IAM).
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # Remember what is running BEFORE we change anything. If the new version fails
+      # the eval, this is the version we roll back to.
+      # $GITHUB_OUTPUT makes the value available to later steps as steps.prev.outputs.tag.
       - name: Record the version running now (rollback target)
         id: prev
         run: |
@@ -108,43 +174,61 @@ jobs:
           echo "tag=${IMAGE##*:}" >> "$GITHUB_OUTPUT"
           echo "Running now: ${IMAGE##*:}"
 
+      # Build both images and push them to ECR, tagged with this commit's short SHA.
+      # The tag always comes from the commit being deployed: no more tag drift.
       - name: Build and push images tagged with this commit
         run: |
+          # First 7 characters of the commit SHA, the same as `git rev-parse --short HEAD`.
           TAG=${GITHUB_SHA::7}
+          # $GITHUB_ENV makes TAG an environment variable for all later steps.
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
           REGISTRY=$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com
+          # Log Docker in to ECR using the temporary credentials from OIDC.
           aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
           for svc in api ingest; do
-            # Tags are immutable: a re-run of the same commit reuses the image already pushed
+            # ECR tags are immutable: pushing the same tag twice fails. If this commit was
+            # already built (e.g. you re-ran the job), reuse that image instead.
             if aws ecr describe-images --repository-name docs-assistant/$svc --image-ids imageTag=$TAG >/dev/null 2>&1; then
               echo "$svc:$TAG already in ECR"
               continue
             fi
+            # --provenance=false --sbom=false: push a plain image, not an index with
+            # attestations (otherwise ECR scans the index and shows no findings).
+            # GitHub's runners are x86_64, matching the X86_64 task definitions.
             docker build --provenance=false --sbom=false -t $REGISTRY/docs-assistant/$svc:$TAG services/$svc
             docker push $REGISTRY/docs-assistant/$svc:$TAG
           done
 
+      # Point the task definitions at the new images (and apply any infra changes).
+      # -auto-approve is safe here: the human approval already happened at the environment gate.
       - name: Terraform apply
         run: |
           terraform -chdir=infra init -input=false
           terraform -chdir=infra apply -input=false -auto-approve -var "image_tag=$TAG"
 
+      # The ALB only accepts ALLOWED_CIDR (your IP). To run the eval from this runner,
+      # allow exactly this runner's IP (/32) for the few minutes the test takes.
+      # The rule is added outside Terraform and removed in a cleanup step below.
       - name: Open the ALB to this runner only
         run: |
           IP=$(curl -s https://checkip.amazonaws.com)
           SG=$(terraform -chdir=infra output -raw alb_security_group_id)
           aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 80 --cidr "$IP/32"
+          # Save these for the cleanup step and the eval.
           echo "RUNNER_CIDR=$IP/32" >> "$GITHUB_ENV"
           echo "ALB_SG=$SG" >> "$GITHUB_ENV"
           echo "ALB=$(terraform -chdir=infra output -raw alb_url)" >> "$GITHUB_ENV"
 
+      # The API normally sits at 0 tasks to save money. Start one, wait until the
+      # ALB says it's healthy, then wake Aurora so the eval tests answers, not cold starts.
       - name: Start the API and wake Aurora
         run: |
           aws ecs update-service --cluster $CLUSTER --service api --desired-count 1 >/dev/null
+          # Blocks until the new task is running and passing the /health check.
           aws ecs wait services-stable --cluster $CLUSTER --services api
-          # A paused Aurora answers 503 for the first minute or so; wait it out
-          # here so the eval measures answers, not wake-up time.
+          # Send a throwaway question until it returns 200. While Aurora is paused the API
+          # answers 503 (Retry-After); 12 tries x 15 s = up to 3 minutes of patience.
           for i in $(seq 1 12); do
             CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ALB/ask" \
               -H 'Content-Type: application/json' -H 'X-Test-Groups: ENG-Design' \
@@ -154,10 +238,15 @@ jobs:
             sleep 15
           done
 
+      # THE GATE. The same 11 cases as on your Mac, against the deployed system.
+      # eval.py exits 1 on any failure, which fails this step and triggers the rollback.
       - name: Eval (the deploy gate)
         id: eval
         run: python3 scripts/eval.py --url "$ALB"
 
+      # Runs only when the eval itself failed (not when an earlier step failed).
+      # Re-applies the previous image tag recorded at the start of the job.
+      # The job still ends red, so you see that this commit was rejected.
       - name: Roll back to the previous version
         if: failure() && steps.eval.outcome == 'failure'
         run: |
@@ -165,10 +254,14 @@ jobs:
           terraform -chdir=infra apply -input=false -auto-approve -var "image_tag=${{ steps.prev.outputs.tag }}"
           aws ecs wait services-stable --cluster $CLUSTER --services api
 
+      # CLEANUP. always() = run even if earlier steps failed, so the ALB never stays
+      # open to a runner. Skipped only if the ALB was never opened (RUNNER_CIDR empty).
+      # "|| true": if the rule is already gone, don't fail the cleanup.
       - name: Close the ALB again
         if: always() && env.RUNNER_CIDR != ''
         run: aws ec2 revoke-security-group-ingress --group-id "$ALB_SG" --protocol tcp --port 80 --cidr "$RUNNER_CIDR" || true
 
+      # CLEANUP. Back to 0 tasks so the API costs nothing between deploys.
       - name: Scale the API back to 0
         if: always()
         run: aws ecs update-service --cluster $CLUSTER --service api --desired-count 0 >/dev/null || true

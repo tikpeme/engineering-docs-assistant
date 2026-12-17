@@ -47,8 +47,14 @@ variable "github_repo" {
   default     = "tikpeme/engineering-docs-assistant"
 }
 
+variable "github_repo_ids" {
+  description = "owner@owner_id/name@repo_id, as GitHub writes it in the OIDC sub claim"
+  type        = string
+  default     = "tikpeme@51767503/engineering-docs-assistant@1457196564"
+}
+
 variable "create_github_oidc_provider" {
   description = "false if this AWS account already has the GitHub OIDC provider (one per account)"
   type        = bool
-  default     = true
+  default     = false # this account already has it (created by an earlier project)
 }
