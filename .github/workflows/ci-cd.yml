@@ -1,0 +1,169 @@
+# CI/CD for the Engineering Docs Assistant
+#
+# Pull request -> checks + terraform plan (read-only role, cannot change AWS)
+# Push to main -> checks, then WAIT for approval (environment "production"), then:
+#                 build + push images tagged with the commit, terraform apply,
+#                 eval against the deployed API, roll back if the eval fails.
+#
+# AWS access is OIDC: GitHub's short-lived token is exchanged for temporary
+# credentials. No AWS keys are stored in this repository or its secrets.
+#
+# Repository settings this workflow expects (Settings > Secrets and variables > Actions > Variables):
+#   PLAN_ROLE_ARN    terraform -chdir=infra/ci output -raw plan_role_arn
+#   DEPLOY_ROLE_ARN  terraform -chdir=infra/ci output -raw deploy_role_arn
+#   ALLOWED_CIDR     your IP as x.x.x.x/32 (who may reach the ALB)
+# and an environment named "production" with you as a required reviewer.
+
+name: ci-cd
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write # lets the job request the OIDC token
+
+concurrency:
+  group: deploy-main # never two deploys at once; queued runs wait their turn
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-2
+  TF_VERSION: "1.17.3" # set to the version `terraform version` shows on your machine
+  CLUSTER: docs-assistant-dev
+  TF_VAR_allowed_cidr: ${{ vars.ALLOWED_CIDR }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Terraform formatting
+        run: terraform fmt -check -recursive infra
+      - name: Terraform validate (app stack and CI stack)
+        run: |
+          terraform -chdir=infra init -backend=false -input=false
+          terraform -chdir=infra validate
+          terraform -chdir=infra/ci init -backend=false -input=false
+          terraform -chdir=infra/ci validate
+      - name: Python compiles
+        run: python3 -m compileall -q services scripts
+
+  plan:
+    if: github.event_name == 'pull_request'
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Plan against the image running now
+        run: |
+          TD=$(aws ecs describe-services --cluster $CLUSTER --services api --query 'services[0].taskDefinition' --output text)
+          IMAGE=$(aws ecs describe-task-definition --task-definition "$TD" --query 'taskDefinition.containerDefinitions[0].image' --output text)
+          terraform -chdir=infra init -input=false
+          # -lock=false: a plan only reads, and the plan role may not write the lock file
+          terraform -chdir=infra plan -input=false -lock=false -no-color -var "image_tag=${IMAGE##*:}" | tee plan.txt
+          { echo '### Terraform plan'; echo '```'; tail -n 60 plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    if: github.event_name == 'push'
+    needs: checks
+    runs-on: ubuntu-latest
+    environment: production # pauses here until you approve
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Record the version running now (rollback target)
+        id: prev
+        run: |
+          TD=$(aws ecs describe-services --cluster $CLUSTER --services api --query 'services[0].taskDefinition' --output text)
+          IMAGE=$(aws ecs describe-task-definition --task-definition "$TD" --query 'taskDefinition.containerDefinitions[0].image' --output text)
+          echo "tag=${IMAGE##*:}" >> "$GITHUB_OUTPUT"
+          echo "Running now: ${IMAGE##*:}"
+
+      - name: Build and push images tagged with this commit
+        run: |
+          TAG=${GITHUB_SHA::7}
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          REGISTRY=$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com
+          aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
+          for svc in api ingest; do
+            # Tags are immutable: a re-run of the same commit reuses the image already pushed
+            if aws ecr describe-images --repository-name docs-assistant/$svc --image-ids imageTag=$TAG >/dev/null 2>&1; then
+              echo "$svc:$TAG already in ECR"
+              continue
+            fi
+            docker build --provenance=false --sbom=false -t $REGISTRY/docs-assistant/$svc:$TAG services/$svc
+            docker push $REGISTRY/docs-assistant/$svc:$TAG
+          done
+
+      - name: Terraform apply
+        run: |
+          terraform -chdir=infra init -input=false
+          terraform -chdir=infra apply -input=false -auto-approve -var "image_tag=$TAG"
+
+      - name: Open the ALB to this runner only
+        run: |
+          IP=$(curl -s https://checkip.amazonaws.com)
+          SG=$(terraform -chdir=infra output -raw alb_security_group_id)
+          aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 80 --cidr "$IP/32"
+          echo "RUNNER_CIDR=$IP/32" >> "$GITHUB_ENV"
+          echo "ALB_SG=$SG" >> "$GITHUB_ENV"
+          echo "ALB=$(terraform -chdir=infra output -raw alb_url)" >> "$GITHUB_ENV"
+
+      - name: Start the API and wake Aurora
+        run: |
+          aws ecs update-service --cluster $CLUSTER --service api --desired-count 1 >/dev/null
+          aws ecs wait services-stable --cluster $CLUSTER --services api
+          # A paused Aurora answers 503 for the first minute or so; wait it out
+          # here so the eval measures answers, not wake-up time.
+          for i in $(seq 1 12); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ALB/ask" \
+              -H 'Content-Type: application/json' -H 'X-Test-Groups: ENG-Design' \
+              -d '{"question": "warm-up"}')
+            echo "warm-up attempt $i: HTTP $CODE"
+            [ "$CODE" = "200" ] && break
+            sleep 15
+          done
+
+      - name: Eval (the deploy gate)
+        id: eval
+        run: python3 scripts/eval.py --url "$ALB"
+
+      - name: Roll back to the previous version
+        if: failure() && steps.eval.outcome == 'failure'
+        run: |
+          echo "Eval failed: redeploying ${{ steps.prev.outputs.tag }}"
+          terraform -chdir=infra apply -input=false -auto-approve -var "image_tag=${{ steps.prev.outputs.tag }}"
+          aws ecs wait services-stable --cluster $CLUSTER --services api
+
+      - name: Close the ALB again
+        if: always() && env.RUNNER_CIDR != ''
+        run: aws ec2 revoke-security-group-ingress --group-id "$ALB_SG" --protocol tcp --port 80 --cidr "$RUNNER_CIDR" || true
+
+      - name: Scale the API back to 0
+        if: always()
+        run: aws ecs update-service --cluster $CLUSTER --service api --desired-count 0 >/dev/null || true

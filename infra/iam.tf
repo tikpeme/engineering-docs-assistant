@@ -4,6 +4,9 @@ locals {
   # "us.anthropic.claude-..." is an inference profile; the model behind it is "anthropic.claude-..."
   chat_model_id = trimprefix(var.bedrock_chat_model, "us.")
   db_user_arn   = "arn:aws:rds-db:${var.region}:${local.account_id}:dbuser:${aws_rds_cluster.main.cluster_resource_id}"
+  # Ceiling for every role in this stack, created by infra/ci. The CI pipeline may
+  # only create or change roles that carry it.
+  boundary_arn = "arn:aws:iam::${local.account_id}:policy/docs-assistant-boundary"
 }
 
 # Who may wear these roles: only ECS tasks
@@ -19,8 +22,9 @@ data "aws_iam_policy_document" "ecs_tasks_assume" {
 
 # ---------- Execution role: ECS pulls images and writes logs ----------
 resource "aws_iam_role" "execution" {
-  name               = "${local.name}-ecs-execution"
-  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+  name                 = "${local.name}-ecs-execution"
+  assume_role_policy   = data.aws_iam_policy_document.ecs_tasks_assume.json
+  permissions_boundary = local.boundary_arn
 }
 
 resource "aws_iam_role_policy_attachment" "execution" {
@@ -30,8 +34,9 @@ resource "aws_iam_role_policy_attachment" "execution" {
 
 # ---------- API task role: embed, answer, read the database ----------
 resource "aws_iam_role" "api_task" {
-  name               = "${local.name}-api-task"
-  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+  name                 = "${local.name}-api-task"
+  assume_role_policy   = data.aws_iam_policy_document.ecs_tasks_assume.json
+  permissions_boundary = local.boundary_arn
 }
 
 data "aws_iam_policy_document" "api" {
@@ -63,8 +68,9 @@ resource "aws_iam_role_policy" "api" {
 
 # ---------- Worker task role: read documents, OCR, embed, write ----------
 resource "aws_iam_role" "ingest_task" {
-  name               = "${local.name}-ingest-task"
-  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json
+  name                 = "${local.name}-ingest-task"
+  assume_role_policy   = data.aws_iam_policy_document.ecs_tasks_assume.json
+  permissions_boundary = local.boundary_arn
 }
 
 data "aws_iam_policy_document" "ingest" {
