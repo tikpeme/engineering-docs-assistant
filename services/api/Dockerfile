@@ -23,7 +23,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # --chmod: files must be readable by the non-root "app" user, whatever mode they have on the host
-COPY --chmod=644 *.py ./
+COPY --chmod=644 *.py demo.html ./
 
 # Never run as root inside the container: if the app were ever compromised,
 # the attacker would not have root in the container.

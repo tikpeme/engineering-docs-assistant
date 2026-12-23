@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kestrel Engineering Docs Assistant</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #1b1f24; --muted: #5b6573; --line: #dde2e8;
+    --accent: #1f5fa8; --accent-soft: #e6effa; --ok: #2f6b16; --ok-soft: #e8f3de;
+    --warn: #8a5300; --warn-soft: #fbf0dc; --bad: #9b2c2c; --bad-soft: #fcebeb;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111418; --panel: #191d22; --ink: #e8ebef; --muted: #9aa4b1; --line: #2b323a;
+      --accent: #7fb2ec; --accent-soft: #1b2a3d; --ok: #a5d27c; --ok-soft: #1f2b17;
+      --warn: #f0c27a; --warn-soft: #33270f; --bad: #f19c9c; --bad-soft: #3a1a1a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { border-bottom: 1px solid var(--line); background: var(--panel); }
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 16px 24px; }
+  header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .badge { font-size: 12px; padding: 2px 10px; border-radius: 999px; background: var(--warn-soft);
+           color: var(--warn); border: 1px solid currentColor; white-space: nowrap; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  .label { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 8px; }
+  .personas { display: flex; flex-wrap: wrap; gap: 8px; }
+  .persona { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px;
+             padding: 8px 12px; cursor: pointer; text-align: left; font: inherit; }
+  .persona small { display: block; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+  .persona[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+  form { display: flex; gap: 8px; margin-top: 16px; }
+  input[type=text] { flex: 1; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line);
+                     background: var(--panel); color: var(--ink); font: inherit; }
+  button.primary { padding: 10px 18px; border-radius: 8px; border: 0; background: var(--accent);
+                   color: var(--panel); font: inherit; font-weight: 600; cursor: pointer; }
+  button.primary:disabled { opacity: .55; cursor: default; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chip { font-size: 13px; border: 1px dashed var(--line); background: none; color: var(--muted);
+          border-radius: 999px; padding: 3px 10px; cursor: pointer; font-family: inherit; }
+  .chip:hover { color: var(--ink); border-color: var(--muted); }
+  #status { color: var(--muted); font-size: 13px; min-height: 20px; margin: 12px 0 0; }
+  #answer { white-space: normal; }
+  #answer p { margin: 0 0 10px; }
+  .cite { font-family: var(--mono); font-size: 12px; background: var(--accent-soft); color: var(--accent);
+          padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+  .empty { color: var(--muted); }
+  .src { border-top: 1px solid var(--line); padding: 10px 0; }
+  .src:first-of-type { border-top: 0; padding-top: 0; }
+  .src b { font-family: var(--mono); font-size: 13px; }
+  .tag { font-size: 11px; padding: 1px 8px; border-radius: 999px; margin-left: 6px; }
+  .tag.Released { background: var(--ok-soft); color: var(--ok); }
+  .tag.Superseded { background: var(--warn-soft); color: var(--warn); }
+  .tag.table { background: var(--accent-soft); color: var(--accent); }
+  .src .meta { color: var(--muted); font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  .foot { color: var(--muted); font-size: 12px; margin-top: 12px; font-family: var(--mono); }
+  .stack { display: grid; gap: 20px; }
+  .page { max-width: 1440px; margin: 0 auto; padding: 16px 24px;
+          display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 24px; align-items: start; }
+  .page > main { padding: 0; max-width: none; }
+  @media (max-width: 1100px) { .page { grid-template-columns: 1fr; } }
+  .about { font-size: 14px; line-height: 1.55; }
+  .about h2 { font-size: 15px; margin: 0 0 6px; }
+  .about h3 { font-size: 13px; margin: 16px 0 4px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .about p { margin: 0 0 8px; }
+  .about ol, .about ul { margin: 0 0 8px; padding-left: 18px; }
+  .about li { margin-bottom: 4px; }
+  .about dt { font-weight: 600; margin-top: 6px; }
+  .about dd { margin: 0 0 4px; color: var(--muted); }
+  .about .note { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 10px; margin-top: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div>
+      <h1>Kestrel Engineering Docs Assistant</h1>
+      <div class="sub">Answers from Kestrel's engineering documents, limited to what you are allowed to see</div>
+    </div>
+    <span class="badge" title="AUTH_MODE=dev: the page sends the chosen user's groups. Production uses Entra ID login.">Demo mode: choose a user</span>
+  </div>
+</header>
+
+<div class="page">
+<aside class="card about" aria-label="About this demo">
+  <h2>What is this?</h2>
+  <p>A search assistant for a (fictional) aerospace parts maker, Kestrel Precision Components. Its engineers lose hours hunting through a shared drive full of PDFs, Word files, spreadsheets and old scans, and sometimes they use an out-of-date version of a document.</p>
+  <p>Here you ask a question in plain English and get a short answer that quotes its sources, so anyone can check it.</p>
+
+  <h3>The hard part it solves</h3>
+  <ul>
+    <li><b>Not everyone may see everything.</b> Buyers must not see engineering specs, and export-controlled (ITAR) drawings are for cleared staff only. The assistant only ever reads documents the person asking is allowed to see.</li>
+    <li><b>Old versions cause mistakes.</b> When a document has been revised, it answers from the current version and warns about the old one.</li>
+    <li><b>No guessing.</b> If the answer isn't in the documents you can see, it says so instead of making one up.</li>
+  </ul>
+
+  <h3>Try this</h3>
+  <ol>
+    <li>As <b>Design engineer</b>, ask the aging-temperature example. Note the warning about the superseded revision.</li>
+    <li>Switch to <b>Buyer</b> and ask the same question. The engineering spec is invisible to a buyer, so there is no answer.</li>
+    <li>Ask the actuator bracket question as <b>Design engineer</b>, then as <b>ITAR-cleared engineer</b>. Only the cleared user gets the dimensions.</li>
+    <li>Ask the yield-strength example: the number comes straight from a spreadsheet row, not from text.</li>
+  </ol>
+
+  <h3>How it works</h3>
+  <dl>
+    <dt>Reading the documents</dt>
+    <dd>New files are picked up automatically. Amazon Textract reads scanned pages; each document is split into passages and turned into numbers that capture its meaning (Amazon Titan embeddings).</dd>
+    <dt>Finding the right passages</dt>
+    <dd>A PostgreSQL database (Amazon Aurora with pgvector) finds the passages closest in meaning to your question. Its row-level security removes anything you may not see before the search even ranks them.</dd>
+    <dt>Writing the answer</dt>
+    <dd>Claude (Anthropic, via Amazon Bedrock) writes the answer only from those passages and cites each one. For exact numbers it looks them up in the spreadsheet data instead.</dd>
+    <dt>Running and shipping it</dt>
+    <dd>Containers on AWS (ECS Fargate), built with Terraform. Every change is tested automatically with 11 quality and security checks before it goes live (GitHub Actions).</dd>
+  </dl>
+
+  <p class="note">Demo mode: you pick who you are with the "Ask as" buttons. In production, people would sign in with their company account and their permissions would come from that login. All documents and data here are fictional.</p>
+</aside>
+
+<main class="stack">
+  <section class="card">
+    <p class="label">Ask as</p>
+    <div class="personas" id="personas"></div>
+
+    <form id="ask">
+      <input type="text" id="q" maxlength="1000" placeholder="Ask about a spec, a procedure, a material..." autocomplete="off">
+      <button class="primary" id="go" type="submit">Ask</button>
+    </form>
+    <div class="chips" id="examples"></div>
+    <p id="status" role="status"></p>
+  </section>
+
+  <div class="grid">
+    <section class="card">
+      <p class="label">Answer</p>
+      <div id="answer" class="empty">Pick a user, then ask a question or try one of the examples.</div>
+      <div class="foot" id="foot"></div>
+    </section>
+
+    <aside class="stack">
+      <section class="card">
+        <p class="label">Sources this user can see</p>
+        <div id="sources" class="empty">None yet.</div>
+      </section>
+      <section class="card" id="rowsCard" hidden>
+        <p class="label">Table rows used</p>
+        <div id="rows"></div>
+      </section>
+    </aside>
+  </div>
+</main>
+</div>
+
+<script>
+const PERSONAS = [
+  { name: "Design engineer",  groups: ["ENG-Design"] },
+  { name: "Quality inspector", groups: ["QA"] },
+  { name: "Buyer",            groups: ["Procurement"] },
+  { name: "ITAR-cleared engineer", groups: ["ITAR-Authorized"] },
+  { name: "Not logged in",    groups: [] },
+];
+const EXAMPLES = [
+  "What temperature do we age 17-4 PH parts at?",
+  "What is the yield strength of 17-4 PH in the H1025 condition?",
+  "What is the hardness acceptance range for 17-4 PH H1025, and when should we retest?",
+  "What is the pivot bore tolerance on the actuator bracket KPC-77012?",
+  "What is the standard lead time for 17-4 PH bar stock from Apex?",
+];
+
+let current = PERSONAS[0];
+const $ = (id) => document.getElementById(id);
+
+function renderPersonas() {
+  const box = $("personas");
+  box.textContent = "";
+  for (const p of PERSONAS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "persona";
+    b.setAttribute("aria-pressed", String(p === current));
+    b.textContent = p.name;
+    const s = document.createElement("small");
+    s.textContent = p.groups.length ? p.groups.join(", ") : "no groups";
+    b.appendChild(s);
+    b.onclick = () => { current = p; renderPersonas(); };
+    box.appendChild(b);
+  }
+}
+
+function renderExamples() {
+  for (const e of EXAMPLES) {
+    const c = document.createElement("button");
+    c.type = "button";
+    c.className = "chip";
+    c.textContent = e;
+    c.onclick = () => { $("q").value = e; ask(); };
+    $("examples").appendChild(c);
+  }
+}
+
+// Text from the model is untrusted: escape it, then add only bold and citation styling.
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function renderAnswer(text) {
+  const html = escapeHtml(text)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/\[([A-Za-z][^\[\]]{1,80}?)\]/g, '<span class="cite">$1</span>');
+  return html.split(/\n{2,}/).map((p) => "<p>" + p.replace(/\n/g, "<br>") + "</p>").join("");
+}
+
+function renderSources(sources) {
+  const box = $("sources");
+  box.textContent = "";
+  box.classList.toggle("empty", !sources.length);
+  if (!sources.length) { box.textContent = "No documents visible for this user."; return; }
+  const seen = new Set();
+  for (const s of sources) {
+    const key = [s.doc_number, s.revision, s.page, s.kind].join("|");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const div = document.createElement("div");
+    div.className = "src";
+    const b = document.createElement("b");
+    b.textContent = s.doc_number + " Rev " + s.revision;
+    div.appendChild(b);
+    const tag = document.createElement("span");
+    const status = s.kind === "table" ? "table" : (s.release_status || "");
+    tag.className = "tag " + status;
+    tag.textContent = s.kind === "table" ? "Excel table" : status;
+    div.appendChild(tag);
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = s.kind === "table" ? "Exact values via lookup tool"
+      : [s.title, s.page ? "page " + s.page : ""].filter(Boolean).join(" · ");
+    div.appendChild(meta);
+    box.appendChild(div);
+  }
+}
+
+function renderRows(rows) {
+  $("rowsCard").hidden = !rows.length;
+  if (!rows.length) return;
+  const t = document.createElement("table");
+  t.innerHTML = "<thead><tr><th>Material</th><th>Condition</th><th>Property</th><th>Value</th></tr></thead>";
+  const body = document.createElement("tbody");
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    for (const v of [r.material, r.condition, r.property.replace(/_/g, " "), r.value + " " + r.unit]) {
+      const td = document.createElement("td");
+      td.textContent = v;
+      tr.appendChild(td);
+    }
+    body.appendChild(tr);
+  }
+  t.appendChild(body);
+  $("rows").textContent = "";
+  $("rows").appendChild(t);
+}
+
+async function ask() {
+  const question = $("q").value.trim();
+  if (question.length < 3) { $("status").textContent = "Type a question first (at least 3 characters)."; return; }
+  $("go").disabled = true;
+  $("status").textContent = "Searching as " + current.name + "...";
+  const started = performance.now();
+  try {
+    for (let attempt = 1; attempt <= 8; attempt++) {
+      const res = await fetch("ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Test-Groups": current.groups.join(",") },
+        body: JSON.stringify({ question }),
+      });
+      if (res.status === 503) {
+        // Aurora is waking from auto-pause: wait as the server asks, then try again.
+        const wait = Number(res.headers.get("Retry-After") || 10);
+        $("status").textContent = "The database is waking up (it pauses when idle to save cost). Retrying in " + wait + " s...";
+        await new Promise((r) => setTimeout(r, wait * 1000));
+        continue;
+      }
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      $("answer").classList.remove("empty");
+      $("answer").innerHTML = renderAnswer(data.answer);
+      renderSources(data.sources || []);
+      renderRows(data.table_rows || []);
+      const secs = ((performance.now() - started) / 1000).toFixed(1);
+      $("foot").textContent = "groups: [" + data.groups_used.join(", ") + "]  ·  model: " + data.model + "  ·  " + secs + " s";
+      $("status").textContent = "";
+      return;
+    }
+    throw new Error("the database did not wake up in time");
+  } catch (err) {
+    $("status").textContent = "Something went wrong: " + err.message;
+  } finally {
+    $("go").disabled = false;
+  }
+}
+
+$("ask").addEventListener("submit", (e) => { e.preventDefault(); ask(); });
+$("q").addEventListener("input", () => { if ($("status").textContent.startsWith("Type")) $("status").textContent = ""; });
+renderPersonas();
+renderExamples();
+</script>
+</body>
+</html>
