@@ -15,8 +15,10 @@ Run locally (from the repo root):
 """
 
 import os
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from answer import Answerer
@@ -60,6 +62,15 @@ def current_groups(x_test_groups: str | None = Header(default=None)) -> list[str
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=3, max_length=1000)
+
+
+DEMO_PAGE = Path(__file__).with_name("demo.html")
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def demo_page():
+    """The demo UI: pick a user, ask a question, see the answer and its sources."""
+    return DEMO_PAGE.read_text()
 
 
 @app.get("/health")
