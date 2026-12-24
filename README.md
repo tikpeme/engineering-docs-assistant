@@ -34,8 +34,7 @@ It also answers from a scanned 1998 page (OCR, including a handwritten retest no
 
 The API serves a demo page at `/`: pick a user, ask a question, see the answer, its sources and any table rows used.
 
-table>
-
+<table>
   <tr>
     <td><img src="docs/images/demo-design-engineer.png" alt="Design engineer: answer from Rev F with a warning about Rev E"></td>
     <td><img src="docs/images/demo-buyer.png" alt="Buyer: no access to the engineering spec"></td>
