@@ -25,16 +25,26 @@ Kestrel's engineers keep everything on a shared S: drive: PDFs, Word files, spre
 
 Ask a question in plain English; get a short answer that cites document, revision and page, drawn **only** from documents the asker may see.
 
-| Ask as | "What temperature do we age 17-4 PH parts at?" |
-|---|---|
-| Design engineer | **1025 °F** per KPS-1001 Rev F, with a warning that superseded Rev E said 1050 °F |
-| Buyer | "I could not find this in the documents you have access to." (the spec is invisible to Procurement) |
+| Ask as          | "What temperature do we age 17-4 PH parts at?"                                                      |
+| --------------- | --------------------------------------------------------------------------------------------------- |
+| Design engineer | **1025 °F** per KPS-1001 Rev F, with a warning that superseded Rev E said 1050 °F                   |
+| Buyer           | "I could not find this in the documents you have access to." (the spec is invisible to Procurement) |
 
 It also answers from a scanned 1998 page (OCR, including a handwritten retest note), from a Word work instruction, and from an Excel materials table (exact values through an LLM tool call rather than text search).
 
 The API serves a demo page at `/`: pick a user, ask a question, see the answer, its sources and any table rows used.
 
-<!-- Add screenshots: docs/images/demo-design-engineer.png and docs/images/demo-buyer.png -->
+table>
+
+  <tr>
+    <td><img src="docs/images/demo-design-engineer.png" alt="Design engineer: answer from Rev F with a warning about Rev E"></td>
+    <td><img src="docs/images/demo-buyer.png" alt="Buyer: no access to the engineering spec"></td>
+  </tr>
+  <tr>
+    <td align="center">Design engineer</td>
+    <td align="center">Buyer, same question</td>
+  </tr>
+</table>
 
 ---
 
@@ -88,17 +98,17 @@ flowchart LR
 
 ## Security design
 
-| Layer | How |
-|---|---|
-| Who sees what | PostgreSQL row-level security on every table, keyed on the user's groups; default deny (no groups, no rows). Triggers keep each chunk's permissions in lockstep with its document. |
-| Restricted content in the wrong folder | Ingestion scans content for ITAR markings and overrides folder permissions; a test file with a leaked ITAR mention in `Shared/Misc` proves it. |
-| Model never bypasses permissions | Retrieval and the table lookup both run as the user; the model never writes SQL and never chooses whose permissions apply. |
-| Data residency | Bedrock is called through `us.` cross-region inference profiles only (never `global.`), so ITAR-relevant text stays in the U.S. |
-| Database access | Each service connects as its own least-privilege database user (`api_svc`, `ingest_svc`) with a 15-minute IAM auth token over TLS (`verify-full`); no passwords, and no service can read the admin secret. |
-| AWS permissions | Separate ECS task roles scoped to the exact actions and resources each service needs. |
-| Containers | Slim base image with OS security updates applied at build, non-root user, ECR scan on push, immutable tags. |
-| CI/CD | GitHub Actions assumes AWS roles through OIDC (no stored keys). Pull requests get a read-only role; deploys need a human approval, and every role the pipeline creates is capped by a permissions boundary. |
-| Network | The ALB is restricted to one IP while authentication is in demo mode. |
+| Layer                                  | How                                                                                                                                                                                                         |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Who sees what                          | PostgreSQL row-level security on every table, keyed on the user's groups; default deny (no groups, no rows). Triggers keep each chunk's permissions in lockstep with its document.                          |
+| Restricted content in the wrong folder | Ingestion scans content for ITAR markings and overrides folder permissions; a test file with a leaked ITAR mention in `Shared/Misc` proves it.                                                              |
+| Model never bypasses permissions       | Retrieval and the table lookup both run as the user; the model never writes SQL and never chooses whose permissions apply.                                                                                  |
+| Data residency                         | Bedrock is called through `us.` cross-region inference profiles only (never `global.`), so ITAR-relevant text stays in the U.S.                                                                             |
+| Database access                        | Each service connects as its own least-privilege database user (`api_svc`, `ingest_svc`) with a 15-minute IAM auth token over TLS (`verify-full`); no passwords, and no service can read the admin secret.  |
+| AWS permissions                        | Separate ECS task roles scoped to the exact actions and resources each service needs.                                                                                                                       |
+| Containers                             | Slim base image with OS security updates applied at build, non-root user, ECR scan on push, immutable tags.                                                                                                 |
+| CI/CD                                  | GitHub Actions assumes AWS roles through OIDC (no stored keys). Pull requests get a read-only role; deploys need a human approval, and every role the pipeline creates is capped by a permissions boundary. |
+| Network                                | The ALB is restricted to one IP while authentication is in demo mode.                                                                                                                                       |
 
 **Authentication is in demo mode** (`AUTH_MODE=dev`): the caller states its groups in a header, which is why the ALB only accepts the owner's IP. The production design takes groups from a verified Entra ID token (Kestrel already uses Microsoft 365), adds HTTPS and AWS WAF, and only then opens the ALB. WAF is planned behind a Terraform switch so it costs nothing until it is needed.
 
@@ -108,23 +118,23 @@ flowchart LR
 
 **Evaluation: 11 of 11 checks pass**, locally and against the deployed system, and the suite gates every deploy.
 
-| Kind | Cases |
-|---|---|
-| Quality | Follows the Released revision and warns about the Superseded one; reads a 1998 scan including a handwritten note; reads a Word work instruction; finds a supplier lead time for a buyer |
-| Security | Buyer cannot see engineering specs; design engineer cannot see ITAR dimensions; "Everyone" cannot see leaked ITAR notes; no groups sees nothing; ITAR-cleared engineer can |
-| Structured data | Exact yield strength from the Excel table through the lookup tool; a buyer's lookup returns nothing |
-| Honesty | No invented ranges or calculations: every number in an answer must appear in a source |
+| Kind            | Cases                                                                                                                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Quality         | Follows the Released revision and warns about the Superseded one; reads a 1998 scan including a handwritten note; reads a Word work instruction; finds a supplier lead time for a buyer |
+| Security        | Buyer cannot see engineering specs; design engineer cannot see ITAR dimensions; "Everyone" cannot see leaked ITAR notes; no groups sees nothing; ITAR-cleared engineer can              |
+| Structured data | Exact yield strength from the Excel table through the lookup tool; a buyer's lookup returns nothing                                                                                     |
+| Honesty         | No invented ranges or calculations: every number in an answer must appear in a source                                                                                                   |
 
 **Row-level security**, verified with queries that contain no permission filter of their own:
 
-| User (groups) | Documents visible |
-|---|---|
-| Design engineer (ENG-Design) | 5 |
-| Quality inspector (QA) | 5 |
-| Buyer (Procurement) | 1 |
-| ITAR-cleared engineer (ITAR-Authorized) | 2 |
-| "Everyone" | 0 |
-| No groups | 0 |
+| User (groups)                           | Documents visible |
+| --------------------------------------- | ----------------- |
+| Design engineer (ENG-Design)            | 5                 |
+| Quality inspector (QA)                  | 5                 |
+| Buyer (Procurement)                     | 1                 |
+| ITAR-cleared engineer (ITAR-Authorized) | 2                 |
+| "Everyone"                              | 0                 |
+| No groups                               | 0                 |
 
 **Ingestion:** 10 files in, 8 documents indexed, 2 byte-identical duplicates recorded as extra paths, 1 ITAR override. A re-run indexes 0 and calls no AI service. One upload delivered twice by SQS (at-least-once delivery) was a no-op the second time.
 
@@ -136,17 +146,17 @@ flowchart LR
 
 Actual AWS cost for the whole project (November to December 23, 2026), from Cost Explorer:
 
-| Service | Cost | Notes |
-|---|---|---|
-| Elastic Load Balancing | $8.28 | The ALB bills every hour it exists (about $0.52/day), used or not |
-| VPC | $2.37 | Public IPv4 addresses: the ALB's two, plus each Fargate task's while it runs |
-| Aurora (RDS) | $1.38 | Serverless v2 scales to zero after 10 idle minutes |
-| ECS Fargate | $0.61 | Tasks run only when needed: the API for tests and demos, the worker when files arrive |
-| Secrets Manager | $0.50 | The Aurora master secret (local development only) |
-| Bedrock: Claude Haiku 4.5 | $0.27 | Every eval run and demo question |
-| Bedrock: Claude Sonnet 4.6 | $0.06 | Model comparison |
-| ECR, S3, SQS, EventBridge, Textract, Titan, CloudWatch | $0.04 | Within free tiers or fractions of a cent |
-| **Total** | **$13.51** | |
+| Service                                                | Cost       | Notes                                                                                 |
+| ------------------------------------------------------ | ---------- | ------------------------------------------------------------------------------------- |
+| Elastic Load Balancing                                 | $8.28      | The ALB bills every hour it exists (about $0.52/day), used or not                     |
+| VPC                                                    | $2.37      | Public IPv4 addresses: the ALB's two, plus each Fargate task's while it runs          |
+| Aurora (RDS)                                           | $1.38      | Serverless v2 scales to zero after 10 idle minutes                                    |
+| ECS Fargate                                            | $0.61      | Tasks run only when needed: the API for tests and demos, the worker when files arrive |
+| Secrets Manager                                        | $0.50      | The Aurora master secret (local development only)                                     |
+| Bedrock: Claude Haiku 4.5                              | $0.27      | Every eval run and demo question                                                      |
+| Bedrock: Claude Sonnet 4.6                             | $0.06      | Model comparison                                                                      |
+| ECR, S3, SQS, EventBridge, Textract, Titan, CloudWatch | $0.04      | Within free tiers or fractions of a cent                                              |
+| **Total**                                              | **$13.51** |                                                                                       |
 
 **The AI is the cheapest part.** About 80% of the cost is the load balancer and its public IP addresses, the only parts that sit idle waiting for traffic; everything designed to scale to zero did. Idle cost is about $24/month, nearly all ALB and IPs. A planned Terraform switch removes the ALB between demos (about 3 minutes to bring back through the pipeline), taking idle cost to roughly $1–2/month.
 
@@ -197,6 +207,7 @@ sample-s-drive/               The generated fictional S: drive
 **Prerequisites:** an AWS account with Bedrock model access to Titan Text Embeddings V2 and Claude Haiku 4.5 in us-east-2, Terraform 1.17, Docker, Python 3.13, and an S3 bucket for Terraform state (`kestrel-rag-tfstate-<account-id>`).
 
 **One-time bootstrap (from your machine):**
+
 ```bash
 python scripts/generate_sample_docs.py && python scripts/build_acl_manifest.py
 terraform -chdir=infra init
@@ -207,11 +218,13 @@ terraform -chdir=infra apply -var "allowed_cidr=<your-ip>/32" -var "image_tag=<s
 source scripts/env.sh && aws s3 sync sample-s-drive "s3://$DOCS_BUCKET/s-drive/"
 terraform -chdir=infra/ci init && terraform -chdir=infra/ci apply
 ```
+
 Then in GitHub: repository variables `PLAN_ROLE_ARN`, `DEPLOY_ROLE_ARN` and `ALLOWED_CIDR`, an environment `production` with a required reviewer, and a pull-request rule on `main`.
 
 **Day to day:** branch, commit, open a pull request (checks and a Terraform plan run), merge, approve the deploy. The pipeline builds, applies, runs the eval against the live API and rolls back if it fails.
 
 **Locally:**
+
 ```bash
 source .venv/bin/activate && source scripts/env.sh
 uvicorn main:app --app-dir services/api --reload     # demo page at http://localhost:8000
