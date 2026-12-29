@@ -1,9 +1,8 @@
 # Engineering Docs Assistant
 
-<!-- DEMO VIDEO: once recorded, replace this comment with the two lines below (your video URL and thumbnail):
-[![Watch the 3-minute demo](docs/images/video-thumbnail.png)](https://YOUR-VIDEO-URL)
-**[Watch the 3-minute demo](https://YOUR-VIDEO-URL)** · Live demo available on request
--->
+[![Watch the demo video](https://img.youtube.com/vi/UWeiTRNmbOY/maxresdefault.jpg)](https://www.youtube.com/watch?v=UWeiTRNmbOY)
+
+**[Watch the demo video](https://www.youtube.com/watch?v=UWeiTRNmbOY)** · Live demo available on request
 
 A permission-aware AI assistant that answers engineering questions from a manufacturer's own documents, cites its sources, and never shows anyone a document they are not cleared to see.
 
